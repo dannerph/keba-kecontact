@@ -10,18 +10,9 @@ from keba_kecontact.charging_station import ChargingStation
 
 
 @pytest.mark.parametrize(
-    ("plug_state", "expected_locked"),
-    [
-        (0, False),
-        (1, False),
-        (3, True),
-        (5, False),
-        (7, True),
-    ],
+    ("plug_state", "expected_locked"), [(0, False), (1, False), (3, True), (5, False), (7, True)]
 )
-def test_datagram_received_decodes_plug_lock_state(
-    plug_state: int, expected_locked: bool
-) -> None:
+def test_datagram_received_decodes_plug_lock_state(plug_state: int, expected_locked: bool) -> None:
     """Decode the plug-lock status from report 2."""
 
     async def receive_report() -> None:

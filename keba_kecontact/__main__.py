@@ -63,7 +63,7 @@ async def client_mode(ip: str) -> None:
         args = command.split(" ")
         if args[0] in method_list:
             func = getattr(charging_station, args[0])
-            params = args[1:]
+            params: list[object] = list(args[1:])
 
             # Parse parameters to correct type
             for index, (param_name, param) in enumerate(inspect.signature(func).parameters.items()):
@@ -117,7 +117,7 @@ async def discovery_mode() -> None:
     for adapter in get_adapters():
         for ip in adapter.ips:
             if ip.is_IPv4:
-                network = ipaddress.ip_network(ip.ip + "/" + str(ip.network_prefix), strict=False)
+                network = ipaddress.ip_network(f"{ip.ip}/{ip.network_prefix}", strict=False)
                 devices = await keba.discover_devices(broadcast_addr=str(network.broadcast_address))
                 if not devices:
                     print("Not device found in subnet", network)

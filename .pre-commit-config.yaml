@@ -109,9 +109,9 @@ repos:
     rev: v2.3.1
     hooks:
       - id: mypy
-        stages:
-          - manual
-        args:
-          - --ignore-missing-imports
-        types:
-          - python
+        # Settings are in [tool.mypy] in pyproject.toml.
+        args: []
+        files: ^keba_kecontact/
+        additional_dependencies:
+          - asyncio_dgram>=2.2.0
+          - ifaddr>=0.2.0

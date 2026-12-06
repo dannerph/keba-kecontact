@@ -8,6 +8,7 @@ classifiers = [
     "Development Status :: 5 - Production/Stable",
     "Intended Audience :: Developers",
     "License :: OSI Approved :: MIT License",
+    "Typing :: Typed",
 ]
 requires-python = ">=3.11"
 dependencies = ["asyncio_dgram>=2.2.0", "ifaddr>=0.2.0"]
@@ -21,6 +22,11 @@ build-backend = "hatchling.build"
 
 [tool.hatch.version]
 path = "keba_kecontact/__init__.py"
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+files = ["keba_kecontact"]
 
 [tool.ruff]
 fix = true

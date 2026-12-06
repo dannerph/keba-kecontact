@@ -6,16 +6,20 @@ import logging
 import socket
 import threading
 from ipaddress import ip_address
-from typing import Any
+from typing import Any, Unpack, cast
 
 import asyncio_dgram
 
-from keba_kecontact.charging_station import ChargingStation
+from keba_kecontact.charging_station import ChargingStation, ChargingStationOptions
 from keba_kecontact.charging_station_info import ChargingStationInfo
 from keba_kecontact.const import UDP_PORT, KebaResponse
 from keba_kecontact.utils import get_response_type
 
 _LOGGER = logging.getLogger(__name__)
+
+# Key of a pending request: the response type awaited and the host it is awaited from
+# (None for discovery, which takes responses from any host).
+_WaitingKey = tuple[KebaResponse | None, str | None]
 
 
 class SetupError(Exception):
@@ -25,10 +29,12 @@ class SetupError(Exception):
 class SingletonMeta(type):
     """Singleton base class."""
 
-    _instance = None
+    _instance: Any = None
     _lock = threading.Lock()
 
-    def __call__(cls, *args: tuple, **kwargs: dict[str, Any]):  # noqa: ANN204
+    # Returning Any makes type checkers fall back to the class's own __init__ signature and
+    # type, so `KebaKeContact(loop, timeout)` is checked and typed as KebaKeContact.
+    def __call__(cls, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
         """Possible changes to `__init__` arguments do not affect the returned instance."""
         if cls._instance is None:
             with cls._lock:
@@ -48,12 +54,12 @@ class KebaKeContact(metaclass=SingletonMeta):
         self._charging_stations: dict[str, ChargingStation] = {}
         self._host_aliases: dict[str, str] = {}
         self._timeout: int = timeout
-        self._waiting_list: dict[(KebaResponse, str), asyncio.Event] = {}
-        self._waiting_response: dict[(KebaResponse, str), Any] = {}
+        self._waiting_list: dict[_WaitingKey, asyncio.Event] = {}
+        self._waiting_response: dict[_WaitingKey, Any] = {}
 
         self._sending_lock: asyncio.Lock = asyncio.Lock()
-        self._stream: asyncio_dgram.DatagramServer = None
-        self._listen_task: asyncio.Task | None = None
+        self._stream: asyncio_dgram.DatagramServer | None = None
+        self._listen_task: asyncio.Task[None] | None = None
 
     ####################################################
     #             Connection management                #
@@ -72,26 +78,29 @@ class KebaKeContact(metaclass=SingletonMeta):
                 # Skip if already initialized
                 return
 
-            self._stream = await asyncio_dgram.bind((bind_ip, UDP_PORT))
+            stream = await asyncio_dgram.bind((bind_ip, UDP_PORT))
+            self._stream = stream
 
             # Enable broadcast for discovery
             if hasattr(socket, "SO_BROADCAST"):
-                self._stream.socket.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+                stream.socket.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
 
             # Start listening on the port to handle responses
             async def listen() -> None:
                 while True:
-                    data, remote_addr = await self._stream.recv()
-                    self._loop.create_task(self._internal_callback(data, remote_addr))
+                    data, remote_addr = await stream.recv()
+                    self._loop.create_task(
+                        self._internal_callback(data, cast("tuple[str, int]", remote_addr))
+                    )
 
             self._listen_task = self._loop.create_task(listen())
             _LOGGER.debug(
                 "Socket binding created (%s) and listening started on port %d", bind_ip, UDP_PORT
             )
 
-    async def _internal_callback(self, data: bytes, remote_addr: tuple) -> None:
+    async def _internal_callback(self, raw_data: bytes, remote_addr: tuple[str, int]) -> None:
         host = remote_addr[0]
-        data = data.decode()
+        data = raw_data.decode()
         _LOGGER.debug("Datagram received from %s: %s", host, data.rstrip())
 
         response_type = get_response_type(data)
@@ -104,7 +113,7 @@ class KebaKeContact(metaclass=SingletonMeta):
         if response_type == KebaResponse.BROADCAST:
             return
 
-        waiting_key = (response_type, host)
+        waiting_key: _WaitingKey = (response_type, host)
         if response_type == KebaResponse.BASIC_INFO:
             waiting_key = (response_type, None)
 
@@ -114,10 +123,11 @@ class KebaKeContact(metaclass=SingletonMeta):
 
             if response_type == KebaResponse.BASIC_INFO:
                 # append data not override it
-                data = self._waiting_response.get(waiting_key, [])
-                data.append(host)
-
-            self._waiting_response.update({waiting_key: data})
+                found_hosts: list[str] = self._waiting_response.get(waiting_key, [])
+                found_hosts.append(host)
+                self._waiting_response.update({waiting_key: found_hosts})
+            else:
+                self._waiting_response.update({waiting_key: data})
             return
 
         # Non waiting response -> push response to corresponding charging station
@@ -126,7 +136,7 @@ class KebaKeContact(metaclass=SingletonMeta):
                 "Received a message from a not yet registered charging station at %s", host
             )
         else:
-            charging_station = self._charging_stations.get(host)
+            charging_station = self._charging_stations[host]
             self._loop.create_task(charging_station.datagram_received(data))
 
     async def get_device_info(self, host: str) -> ChargingStationInfo:
@@ -146,7 +156,7 @@ class KebaKeContact(metaclass=SingletonMeta):
         _LOGGER.debug("Schedule a request for device info from %s", host)
 
         # Add response listener
-        waiting_key = (KebaResponse.REPORT_1, host)
+        waiting_key: _WaitingKey = (KebaResponse.REPORT_1, host)
         receive_event: asyncio.Event = asyncio.Event()
         self._waiting_list.update({waiting_key: receive_event})
 
@@ -174,7 +184,7 @@ class KebaKeContact(metaclass=SingletonMeta):
                 )
             except OSError as exc:
                 raise SetupError(f"Could not resolve host {host}") from exc
-            return addresses[0][4][0]
+            return str(addresses[0][4][0])
         if address.version != 4:
             raise SetupError("Only IPv4 addresses are supported")
         return str(address)
@@ -196,7 +206,7 @@ class KebaKeContact(metaclass=SingletonMeta):
         _LOGGER.info("Start discovering of charging station by broadcasting to %s", broadcast_addr)
 
         # Add response listener and prepare response list
-        waiting_key = (KebaResponse.BASIC_INFO, None)
+        waiting_key: _WaitingKey = (KebaResponse.BASIC_INFO, None)
         receive_event: asyncio.Event = asyncio.Event()
         self._waiting_list.update({waiting_key: receive_event})
 
@@ -205,16 +215,18 @@ class KebaKeContact(metaclass=SingletonMeta):
 
         # As we do not know how many charging stations to find, wait for a the whole timeout period
         await asyncio.sleep(self._timeout)
-        found_hosts = self._waiting_response.pop(waiting_key, [])
+        found_hosts: list[str] = self._waiting_response.pop(waiting_key, [])
         _LOGGER.info("Found charging stations for %s: %s", broadcast_addr, found_hosts)
         return found_hosts
 
-    async def setup_charging_station(self, host: str, **kwargs: dict[str, Any]) -> ChargingStation:
+    async def setup_charging_station(
+        self, host: str, **kwargs: Unpack[ChargingStationOptions]
+    ) -> ChargingStation:
         """Run setup charging station into the connection handler.
 
         Args:
             host (str): host of charging station to add to the connection handler
-            **kwargs (dict[str, Any]): additional parameters for the charging station
+            **kwargs (ChargingStationOptions): additional parameters for the charging station
 
         Raises:
             SetupError: Setup error will occur if timeout is reached
@@ -231,7 +243,7 @@ class KebaKeContact(metaclass=SingletonMeta):
         if host in self._charging_stations:
             _LOGGER.info("Charging station at %s already configured. Return existing object", host)
             self._host_aliases[input_host] = host
-            return self._charging_stations.get(host)
+            return self._charging_stations[host]
 
         # Get device info
         device_info_new: ChargingStationInfo = await self.get_device_info(host)
@@ -282,7 +294,7 @@ class KebaKeContact(metaclass=SingletonMeta):
         """
         host = self._host_aliases.get(host, host)
         if host in self._charging_stations:
-            charging_station = self.get_charging_station(host)
+            charging_station = self._charging_stations[host]
             charging_station.stop_periodic_request()
             self._charging_stations.pop(host)
             self._host_aliases = {
@@ -317,25 +329,26 @@ class KebaKeContact(metaclass=SingletonMeta):
         """
         return list(self._charging_stations.values())
 
-    def get_charging_station(self, host: str) -> ChargingStation:
+    def get_charging_station(self, host: str) -> ChargingStation | None:
         """Get a specific charging station by host.
 
         Args:
             host (str): host of charging station to get
 
         Returns:
-            ChargingStation: charging station object of given host
+            ChargingStation | None: charging station object of given host, or None if no
+                charging station is configured at that host
 
         """
         return self._charging_stations.get(self._host_aliases.get(host, host))
 
-    async def send(self, host: str, payload: str, blocking_time: int = 0.1) -> None:
+    async def send(self, host: str, payload: str, blocking_time: float = 0.1) -> None:
         """Send a payload to the charging station with given host.
 
         Args:
             host (str): host of charging station to send payload to
             payload (str): raw payload to send encoded as cp437
-            blocking_time (int): blocking time in seconds. Defaults to 100 ms.
+            blocking_time (float): blocking time in seconds. Defaults to 100 ms.
 
         """
         if self._stream is None:

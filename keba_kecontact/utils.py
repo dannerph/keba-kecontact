@@ -6,14 +6,15 @@ import string
 from keba_kecontact.const import KebaResponse, ReportField
 
 
-def get_response_type(payload: str) -> KebaResponse:  # noqa: PLR0911
+def get_response_type(payload: str) -> KebaResponse | None:  # noqa: PLR0911
     """Get the response type.
 
     Args:
         payload (str): payload of response from Keba charging station
 
     Returns:
-        KebaResponseType: response type of the response
+        KebaResponse | None: response type of the response, or None for a report whose ID
+            matches none of the known reports (e.g. report 100)
 
     """
     if payload.startswith("i"):
@@ -42,8 +43,8 @@ def get_response_type(payload: str) -> KebaResponse:  # noqa: PLR0911
             return KebaResponse.REPORT_3
         if int(json_rcv[ReportField.ID]) > 100:
             return KebaResponse.REPORT_1XX
-    else:
-        return KebaResponse.PUSH_UPDATE
+        return None
+    return KebaResponse.PUSH_UPDATE
 
 
 def validate_current(current: int | float) -> None:

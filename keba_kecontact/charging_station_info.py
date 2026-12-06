@@ -1,6 +1,7 @@
 """Keba charging station info."""
 
 import logging
+from typing import Any
 
 from keba_kecontact.const import KebaService, ReportField
 
@@ -10,7 +11,7 @@ _LOGGER = logging.getLogger(__name__)
 class ChargingStationInfo:
     """Keba charging station information object to identify features and available services."""
 
-    def __init__(self, host: str, report_1: dict[str, str]) -> None:
+    def __init__(self, host: str, report_1: dict[str, Any]) -> None:
         """Initialize charging station info.
 
         Args:
@@ -120,7 +121,7 @@ class ChargingStationInfo:
             f"{self.manufacturer} {self.model} ({self.device_id}, {self.sw_version}) at {self.host}"
         )
 
-    def __eq__(self, other) -> bool:
+    def __eq__(self, other: object) -> bool:
         """Equal if device_id is equal."""
         if isinstance(other, ChargingStationInfo):
             return self.device_id == other.device_id

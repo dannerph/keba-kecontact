@@ -3,6 +3,7 @@
 import asyncio
 import json
 import logging
+from typing import Any
 
 import asyncio_dgram
 
@@ -28,19 +29,20 @@ class Emulator:
 
         """
         self._loop = asyncio.get_event_loop() if loop is None else loop
-        self._stream = None
+        self._stream: asyncio_dgram.DatagramServer | None = None
 
     async def start(self) -> None:
         """Start emulator."""
-        self._stream = await asyncio_dgram.bind(("0.0.0.0", UDP_PORT))
-        self._loop.create_task(self._listen())
+        stream = await asyncio_dgram.bind(("0.0.0.0", UDP_PORT))
+        self._stream = stream
+        self._loop.create_task(self._listen(stream))
 
-    async def _listen(self) -> None:
-        data, remote_addr = await self._stream.recv()  # Listen until something received
-        self._loop.create_task(self._listen())  # Listen again
+    async def _listen(self, stream: asyncio_dgram.DatagramServer) -> None:
+        data, remote_addr = await stream.recv()  # Listen until something received
+        self._loop.create_task(self._listen(stream))  # Listen again
         self._loop.create_task(self._internal_callback(data, remote_addr))  # Callback
 
-    async def _internal_callback(self, raw_data: bytes, remote_addr: tuple) -> None:
+    async def _internal_callback(self, raw_data: bytes, remote_addr: Any) -> None:  # noqa: ANN401
         data = raw_data.decode()
         _LOGGER.info("Datagram received from %s : %s", str(remote_addr), data)
 
@@ -69,8 +71,9 @@ class Emulator:
             elif "report" in data:
                 split = data.split(" ")
                 i = int(split[1])
+                report: dict[str, Any] = {}
                 if i == REPORT_ID_1:
-                    payload = {
+                    report = {
                         "ID": "1",
                         "Product": "KC-P30-Emulator-000",
                         "Serial": "123456789",
@@ -79,7 +82,7 @@ class Emulator:
                         "Sec": 0,
                     }
                 elif i == REPORT_ID_2:
-                    payload = {
+                    report = {
                         "ID": "2",
                         "State": 2,
                         "Error1": 99,
@@ -104,7 +107,7 @@ class Emulator:
                         "X2 phaseSwitch": 0,
                     }
                 elif i == REPORT_ID_3:
-                    payload = {
+                    report = {
                         "ID": "3",
                         "U1": 230,
                         "U2": 230,
@@ -121,7 +124,7 @@ class Emulator:
                     }
 
                 elif i >= REPORT_ID_100:
-                    payload = {
+                    report = {
                         "ID": str(i),
                         "Session ID": 35,
                         "Curr HW ": 20000,
@@ -135,10 +138,12 @@ class Emulator:
                         "Serial": "123456789",
                         "Sec": 1704,
                     }
-                payload = json.dumps(payload)
+                payload = json.dumps(report)
         except KeyError as exc:
             payload = "TCH-ERR"
             _LOGGER.warning(exc)
 
         _LOGGER.debug("Send %s to %s", payload, remote_addr)
+        if self._stream is None:
+            return
         await self._stream.send(payload.encode("cp437", "ignore"), remote_addr)

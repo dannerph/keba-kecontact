@@ -6,13 +6,27 @@ import json
 import logging
 import math
 from collections.abc import Callable
-from typing import Any
+from typing import TYPE_CHECKING, Any, TypeAlias, TypedDict, overload
 
 from keba_kecontact.charging_station_info import ChargingStationInfo
 from keba_kecontact.const import KebaResponse, KebaService, ReportField
 from keba_kecontact.utils import validate_current, validate_rfid_class, validate_rfid_tag
 
+if TYPE_CHECKING:
+    from keba_kecontact.connection import KebaKeContact
+
 _LOGGER = logging.getLogger(__name__)
+
+ChargingStationCallback: TypeAlias = Callable[["ChargingStation", dict[str, Any]], None]
+"""Callback called with the charging station and its full data after each update."""
+
+
+class ChargingStationOptions(TypedDict, total=False):
+    """Optional arguments of `ChargingStation`, also accepted by `setup_charging_station`."""
+
+    periodic_request: bool
+    refresh_interval_s: int
+    refresh_interval_fast_polling_s: int
 
 
 class ChargingStation:
@@ -20,7 +34,7 @@ class ChargingStation:
 
     def __init__(
         self,
-        keba_connection,
+        keba_connection: "KebaKeContact",
         device_info: ChargingStationInfo,
         loop: asyncio.AbstractEventLoop,
         periodic_request: bool = True,
@@ -32,9 +46,9 @@ class ChargingStation:
 
         self._keba = keba_connection
         self.device_info = device_info
-        self.data = {}
+        self.data: dict[str, Any] = {}
 
-        self._callbacks: Callable[[str], None] = []
+        self._callbacks: list[ChargingStationCallback] = []
 
         # Internal variables
         self._interval = max(refresh_interval_s, 5)  # at least 5 seconds
@@ -43,7 +57,7 @@ class ChargingStation:
         self._fast_count_max = int(self._interval * 2 / self._interval_fast)
         self._fast_count = self._fast_count_max
 
-        self._polling_task = None
+        self._polling_task: asyncio.Task[None] | None = None
         self._periodic_enabled = periodic_request
         if self._periodic_enabled:
             self._polling_task = self._loop.create_task(self._periodic_request())
@@ -193,14 +207,15 @@ class ChargingStation:
         if self._periodic_enabled and fast_polling:
             _LOGGER.debug("Fast polling enabled")
             self._fast_count = 0
-            self._polling_task.cancel()
+            if self._polling_task is not None:
+                self._polling_task.cancel()
             self._polling_task = self._loop.create_task(self._periodic_request())
 
     async def _periodic_request(self) -> None:
         """Send periodic update requests."""
         if not self._periodic_enabled:
             _LOGGER.warning("Periodic request was not enabled at setup")
-            return False
+            return
 
         await self.request_data()
 
@@ -218,19 +233,25 @@ class ChargingStation:
     ####################################################
     #                   Functions                      #
     ####################################################
-    def add_callback(self, callback: Callable[[str], None]) -> None:
+    def add_callback(self, callback: ChargingStationCallback) -> None:
         """Add callback function to be called after new data is received."""
         self._callbacks.append(callback)
 
-    def get_value(self, key: str | None = None) -> str | None:
+    @overload
+    def get_value(self, key: None = None) -> dict[str, Any]: ...
+
+    @overload
+    def get_value(self, key: str) -> Any: ...  # noqa: ANN401
+
+    def get_value(self, key: str | None = None) -> Any:
         """Get value from internal data state.
 
         Args:
             key (str): key to fetch data for
 
         Returns:
-            str | None: If key is None, all data is return, otherwise the respective value or if
-        non-existing key None is returned.
+            Any: If key is None, all data is returned, otherwise the respective value (a number,
+            string or bool, as decoded from the report) or None for a non-existing key.
 
         """
         if key is None:
@@ -598,7 +619,6 @@ class ChargingStation:
             return False
 
         # Calculate charging current
-        current = 0
         current = (power * 1000.0) / avg_voltage / number_of_phases
         current = (
             math.ceil(current) if round_up else int(current)
